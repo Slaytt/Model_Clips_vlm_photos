@@ -1,0 +1,11 @@
+[project]
+name = "model-clips-vlm-photos"
+version = "0.1.0"
+description = "Mini-CLIP, mini-VLM et recherche de photos, entraînés sur Modal"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "modal>=1.7.1",
+]
+
+[tool.uv]
+package = false

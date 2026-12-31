@@ -1,0 +1,36 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Secrets
+.env
+.env.*
+.modal.toml
+*.token
+
+# Photos et images
+*.jpg
+*.jpeg
+*.JPG
+*.JPEG
+*.png
+*.PNG
+*.heic
+*.HEIC
+*.webp
+
+# Données, checkpoints, sorties de runs
+/data/
+/checkpoints/
+/runs/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.parquet
+*.arrow
+
+.DS_Store
+.claude/settings.local.json
