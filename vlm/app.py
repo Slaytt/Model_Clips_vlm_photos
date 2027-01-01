@@ -5,6 +5,7 @@
     uv run modal run -m vlm.app --stage 2 --run-name smoke2 --init-from smoke1 --smoke
     uv run modal run --detach -m vlm.app --stage 1 --run-name mlp
     uv run modal run --detach -m vlm.app --stage 2 --run-name lora --init-from mlp
+    uv run modal run --detach -m vlm.app --stage 3 --run-name mix --init-from lora
 """
 
 import json
@@ -58,7 +59,7 @@ def prepare_vqa():
 
 
 @app.function(image=image, secrets=[hf_secret], volumes={VOL: volume}, gpu="A10",
-              cpu=CPU_CORES, memory=MEMORY_GIB * 1024, timeout=6 * 3600)
+              cpu=CPU_CORES, memory=MEMORY_GIB * 1024, timeout=12 * 3600)
 def train_remote(config: dict, gpu: str, max_cost: float, stop_after: int | None, push: bool):
     from huggingface_hub import HfApi
 
@@ -84,6 +85,7 @@ def train_remote(config: dict, gpu: str, max_cost: float, stop_after: int | None
     result = train(
         cfg, VOL, RUNS_DIR, workers=CPU_CORES, usd_per_hour=usd_per_hour(gpu),
         max_cost=max_cost, stop_after=stop_after, on_epoch=on_epoch,
+        on_save=volume.commit,
     )
     volume.commit()
     return result
@@ -93,11 +95,14 @@ def train_remote(config: dict, gpu: str, max_cost: float, stop_after: int | None
 def main(run_name: str, stage: int, init_from: str = "", epochs: int = 0, batch_size: int = 64,
          llm: str = "Qwen/Qwen3-0.6B", lora_rank: int = 16, seed: int = 0, gpu: str = "A10", max_cost: float = 8.0, stop_after: int = 0,
          push: bool = True, smoke: bool = False):
-    if stage not in (1, 2) or (stage == 2) != bool(init_from):
-        raise SystemExit("--stage 1 sans --init-from, ou --stage 2 avec --init-from <run de l'étape 1>")
+    if stage not in (1, 2, 3) or (stage > 1) != bool(init_from):
+        raise SystemExit("--stage 1 sans --init-from, ou --stage 2 ou 3 avec --init-from <run de l'étape d'avant>")
     config = {"run_name": run_name, "batch_size": batch_size, "seed": seed, "llm": llm}
     if stage == 1:
         config |= {"dataset": "flickr30k", "epochs": epochs or 10}
+    elif stage == 3:  # 29 000 images de chaque, autant que Flickr30k en a
+        config |= {"dataset": "flickr30k+vqav2", "epochs": epochs or 1, "init_from": init_from, "limit_train": 29000,
+                   "lora_rank": lora_rank, "lr_projector": 1e-4, "lr_lora": 1e-4}
     else:
         config |= {"dataset": "vqav2", "epochs": epochs or 3, "init_from": init_from,
                    "lora_rank": lora_rank, "lr_projector": 1e-4}

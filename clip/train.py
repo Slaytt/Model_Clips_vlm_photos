@@ -36,6 +36,8 @@ class Config:
     seed: int = 0
     limit_train: int | None = None
     limit_eval: int | None = None
+    dataset: str = "flickr30k"
+    init_from: str | None = None  # run dont on reprend tous les poids
 
 
 def make_optimizer(model, cfg):
@@ -121,7 +123,11 @@ def train(cfg, data_dir, runs_dir, *, device="cuda", workers=8, usd_per_hour=0.0
     config_path, last_path, best_path = run_dir / "config.json", run_dir / "last.pt", run_dir / "best.safetensors"
     result_path = run_dir / "result.json"
 
-    if config_path.exists() and json.loads(config_path.read_text()) != asdict(cfg):
+    init_path = Path(runs_dir) / cfg.init_from / "best.safetensors" if cfg.init_from else None
+    if init_path and not init_path.exists():
+        raise ValueError(f"Le run {cfg.init_from!r} n'a pas de best.safetensors.")
+    # asdict(Config(...)) complète les configs écrites avant l'ajout d'un champ.
+    if config_path.exists() and asdict(Config(**json.loads(config_path.read_text()))) != asdict(cfg):
         raise ValueError(f"Le run {cfg.run_name!r} existe avec une autre config : choisis un autre nom.")
     config_path.write_text(json.dumps(asdict(cfg), indent=2))
     if result_path.exists():
@@ -138,6 +144,9 @@ def train(cfg, data_dir, runs_dir, *, device="cuda", workers=8, usd_per_hour=0.0
         raise ValueError("Moins d'images que la taille du batch.")
 
     model = MiniCLIP(cfg.embed_dim, cfg.temperature, cfg.learn_temperature, cfg.freeze_encoders).to(device)
+    if init_path:
+        model.load_state_dict(load_file(init_path, device=device))
+        print(f"Poids repris de {cfg.init_from}")
     optimizer = make_optimizer(model, cfg)
     total_steps = cfg.epochs * len(train_loader)
     scheduler = make_scheduler(optimizer, total_steps, max(1, int(cfg.warmup_ratio * total_steps)))

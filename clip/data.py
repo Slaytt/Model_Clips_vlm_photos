@@ -1,4 +1,4 @@
-"""Flickr30k : préparation (une fois) et chargement.
+"""Flickr30k et COCO : préparation (une fois) et chargement.
 
 Lire 31 000 petits fichiers sur un Volume est lent. La préparation réduit donc les
 images (petit côté = 256 px) et les range dans un seul fichier, images.bin, que
@@ -8,8 +8,10 @@ index.json permet de découper.
 import csv
 import io
 import json
+import re
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +44,34 @@ def _shrink(member):
     return buffer.getvalue()
 
 
-def pack(zip_path, csv_path, out_dir, workers=8):
+def flickr_rows(csv_path):
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        return [
+            {"filename": r["filename"], "split": r["split"], "captions": json.loads(r["raw"])}
+            for r in csv.DictReader(f)
+        ]
+
+
+def coco_rows(annotations, excluded_flickr_ids, held_out=1000):
+    """annotations : contenu de captions_train2017.json.
+
+    COCO et Flickr30k viennent tous deux de Flickr : on retire les photos qui servent à évaluer Flickr30k.
+    """
+    captions = {}
+    for a in annotations["annotations"]:
+        captions.setdefault(a["image_id"], []).append(a["caption"].strip())
+    rows = [
+        {"filename": im["file_name"], "split": "train", "captions": captions[im["id"]]}
+        for im in annotations["images"]
+        if re.search(r"/(\d+)_", im["flickr_url"]).group(1) not in excluded_flickr_ids
+    ]
+    order = torch.randperm(len(rows), generator=torch.Generator().manual_seed(0)).tolist()
+    for k, i in enumerate(order[: 2 * held_out]):
+        rows[i]["split"] = "val" if k < held_out else "test"
+    return rows
+
+
+def pack(zip_path, rows, out_dir, workers=8):
     """Écrit images.bin et index.json. index.json arrive en dernier : s'il existe, tout est complet."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -52,8 +81,6 @@ def pack(zip_path, csv_path, out_dir, workers=8):
             for name in archive.namelist()
             if name.endswith(".jpg") and "__MACOSX" not in name and not Path(name).name.startswith("._")
         }
-    with open(csv_path, newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
 
     index, offset = [], 0
     with (
@@ -63,10 +90,7 @@ def pack(zip_path, csv_path, out_dir, workers=8):
         jpegs = pool.map(_shrink, [members[r["filename"]] for r in rows], chunksize=64)
         for row, jpeg in zip(rows, jpegs, strict=True):
             blob.write(jpeg)
-            index.append({
-                "filename": row["filename"], "split": row["split"], "captions": json.loads(row["raw"]),
-                "offset": offset, "size": len(jpeg),
-            })
+            index.append({**row, "offset": offset, "size": len(jpeg)})
             offset += len(jpeg)
     (out_dir / "index.json").write_text(json.dumps(index), encoding="utf-8")
     return {s: sum(r["split"] == s for r in index) for s in ("train", "val", "test")}
@@ -85,7 +109,12 @@ def _transform(train):
     ])
 
 
-class Flickr30k(Dataset):
+@lru_cache(maxsize=1)
+def _load_blob(path):
+    return np.fromfile(path, dtype=np.uint8)  # 1 à 5 Go en RAM, partagés entre les splits
+
+
+class Flickr30k(Dataset):  # sert aussi pour COCO, préparé au même format
     """Un élément = une image. En train, une légende au hasard parmi les 5 ; sinon toutes.
 
     Une image n'apparaît donc qu'une fois par batch, ce qui évite les faux négatifs évidents.
@@ -95,7 +124,7 @@ class Flickr30k(Dataset):
         data_dir = Path(data_dir)
         records = json.loads((data_dir / "index.json").read_text(encoding="utf-8"))
         self.records = [r for r in records if r["split"] == split][:limit]
-        self.blob = np.fromfile(data_dir / "images.bin", dtype=np.uint8)  # ~1 Go, en RAM
+        self.blob = _load_blob(data_dir / "images.bin")
         self.train = split == "train"
         self.transform = _transform(self.train)
 

@@ -77,6 +77,7 @@ class ImageDialogs(Dataset):
         self.records = [r for r in records if r["split"] == split][:limit]
         self.blob = np.fromfile(data_dir / "images.bin", dtype=np.uint8)
         self.train = split == "train"
+        self.epoch_seed = 0  # changé à chaque epoch
         self.transform = v2.Compose([  # prétraitement de SigLIP 2 : image étirée en carré, valeurs dans [-1, 1]
             v2.ToImage(), v2.Resize((image_size, image_size), antialias=True),
             v2.ToDtype(torch.float32, scale=True), v2.Normalize([0.5] * 3, [0.5] * 3),
@@ -92,11 +93,13 @@ class ImageDialogs(Dataset):
 
     def __getitem__(self, i):
         r = self.records[i]
+        # Le hasard ne dépend que de (epoch, image) : une reprise en milieu d'epoch revoit les mêmes données.
+        rng = torch.Generator().manual_seed(self.epoch_seed * 1_000_003 + i)
         if "captions" in r:
-            k = torch.randint(len(r["captions"]), ()).item() if self.train else 0
+            k = torch.randint(len(r["captions"]), (), generator=rng).item() if self.train else 0
             qas = [[CAPTION_PROMPT, r["captions"][k].strip()]]
         else:
-            order = torch.randperm(len(r["qas"])).tolist() if self.train else range(len(r["qas"]))
+            order = torch.randperm(len(r["qas"]), generator=rng).tolist() if self.train else range(len(r["qas"]))
             qas = [r["qas"][k] for k in list(order)[:MAX_TURNS]]
         return self.pixels(i), qas
 
